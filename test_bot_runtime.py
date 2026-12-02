@@ -9,7 +9,8 @@ import discord
 from discord.ext import commands
 from yarl import URL
 
-from bot_runtime import ApprovalGuard, log_http_error, make_http_trace, retry_delay, start_with_retry
+from bot_runtime import (ApprovalGuard, acknowledge, log_http_error, make_http_trace,
+                         retry_delay, send_response, start_with_retry)
 
 
 def http_error(status=429, headers=None):
@@ -20,8 +21,13 @@ def http_error(status=429, headers=None):
 
 
 def interaction():
+    response = SimpleNamespace(is_done=Mock(return_value=False))
+    async def mark_done(*args, **kwargs):
+        response.is_done.return_value = True
+    response.defer = AsyncMock(side_effect=mark_done)
+    response.send_message = AsyncMock(side_effect=mark_done)
     return SimpleNamespace(
-        response=SimpleNamespace(defer=AsyncMock(), is_done=lambda: True),
+        response=response,
         followup=SimpleNamespace(send=AsyncMock()),
         channel=SimpleNamespace(send=AsyncMock()),
         message=SimpleNamespace(edit=AsyncMock()),
@@ -84,7 +90,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         await started.wait()
         await decide(SimpleNamespace(request_id="same"), second)
         self.assertEqual(calls, ["same"])
-        second.followup.send.assert_awaited_once()
+        second.response.send_message.assert_awaited_once()
         release.set()
         await task
         self.assertFalse(guard.active)
@@ -93,6 +99,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         guard = ApprovalGuard()
         callback = AsyncMock(side_effect=http_error(headers={"Retry-After": "20"}))
         callback.__name__ = "approve"
+        callback.__qualname__ = "approve"
         protected = guard.protect(callback)
         await protected(SimpleNamespace(request_id="first"), interaction())
         await protected(SimpleNamespace(request_id="second"), interaction())
@@ -135,6 +142,8 @@ class ApprovalIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.pending = {"a": {"user_id": 123, "new": "new", "previous": "old"}}
         self.member = SimpleNamespace(edit=AsyncMock(), send=AsyncMock(), mention="@test")
         self.env = {"discord": discord, "nickname_approval_guard": ApprovalGuard(),
+                    "acknowledge": acknowledge, "send_response": send_response,
+                    "log_http_error": log_http_error,
                     "load_pending": lambda: self.pending,
                     "remove_pending": lambda key: self.pending.pop(key, None),
                     "record_change": Mock(), "update_server_role": AsyncMock(return_value=True),

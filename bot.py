@@ -11,7 +11,8 @@ import aiohttp
 import re
 import io
 from bs4 import BeautifulSoup
-from bot_runtime import ApprovalGuard, log_http_error, make_http_trace, start_with_retry
+from bot_runtime import (ApprovalGuard, acknowledge, deferred_interaction,
+                         log_http_error, make_http_trace, send_response, start_with_retry)
 
 load_dotenv()
 
@@ -130,6 +131,7 @@ bot = commands.Bot(command_prefix="!", intents=intents, http_trace=make_http_tra
 bot._tasks_started = False
 bot._commands_synced = False
 nickname_approval_guard = ApprovalGuard()
+auth_approval_guard = ApprovalGuard(pending_loader=lambda: load_auth_pending())
 
 
 # ========== 신청 기록 관리 ==========
@@ -231,11 +233,17 @@ def remove_pending(request_id: str):
 
 
 async def _disable_view(interaction: discord.Interaction, view: discord.ui.View):
+    if not await acknowledge(interaction):
+        return False
     for child in view.children:
         child.disabled = True
-    if not interaction.response.is_done():
-        await interaction.response.defer()
-    await interaction.message.edit(view=view)
+    try:
+        await interaction.message.edit(view=view)
+        return True
+    except discord.HTTPException as error:
+        # The decision has already been saved; a missing message must not undo it.
+        log_http_error("disable_approval_buttons", error)
+        return False
 
 
 async def update_server_role(member: discord.Member, new_server: str):
@@ -366,11 +374,12 @@ class ClassicAuthModal(discord.ui.Modal, title="인증 신청"):
         self.add_item(discord.ui.Label(text="레벨", component=self.level))
         self.add_item(discord.ui.Label(text="닉네임", component=self.nickname))
 
+    @deferred_interaction
     async def on_submit(self, interaction: discord.Interaction):
         server = self.server if self.server is not None else self.server_select.values[0]
         level_val = self.level.value.strip()
         if not level_val.isdigit() or int(level_val) < 1:
-            await interaction.response.send_message("❌ 레벨이 잘못 적혀있습니다.", ephemeral=True)
+            await send_response(interaction, "❌ 레벨이 잘못 적혀있습니다.", ephemeral=True)
             return
 
         nickname_val = self.nickname.value.strip()
@@ -382,13 +391,13 @@ class ClassicAuthModal(discord.ui.Modal, title="인증 신청"):
         # 30일 미만 계정 → 관리자 승인 필요
         if days < 30:
             if not admin_channel:
-                await interaction.response.send_message("❌ 관리자 채널을 찾을 수 없습니다.", ephemeral=True)
+                await send_response(interaction, "❌ 관리자 채널을 찾을 수 없습니다.", ephemeral=True)
                 return
             request_id = str(uuid.uuid4())[:8]
             add_auth_pending(request_id, interaction.user.id, server, level_val, nickname_val, "DM", is_underage=True)
             view = AuthApproveView(request_id=request_id, is_underage=True)
             bot.add_view(view)
-            await interaction.response.send_message(
+            await send_response(interaction,
                 "⚠️ 디스코드 가입 30일 미만 계정은 관리자 확인 후 처리됩니다.", ephemeral=True
             )
             await admin_channel.send(
@@ -403,7 +412,7 @@ class ClassicAuthModal(discord.ui.Modal, title="인증 신청"):
         # 정상 계정 → 즉시 자동 승인
         member = interaction.guild.get_member(interaction.user.id)
         if not member:
-            await interaction.response.send_message("❌ 유저 정보를 찾을 수 없습니다.", ephemeral=True)
+            await send_response(interaction, "❌ 유저 정보를 찾을 수 없습니다.", ephemeral=True)
             return
 
         old_nick = member.display_name
@@ -413,7 +422,7 @@ class ClassicAuthModal(discord.ui.Modal, title="인증 신청"):
             pass
 
         await update_server_role(member, server)
-        await interaction.response.send_message("✅ 인증이 완료됐어요! 역할이 부여되었습니다.", ephemeral=True)
+        await send_response(interaction, "✅ 인증이 완료됐어요! 역할이 부여되었습니다.", ephemeral=True)
 
         try:
             await member.send(
@@ -452,6 +461,7 @@ class AuthModal(discord.ui.Modal, title="인증 신청"):
         max_length=20
     )
 
+    @deferred_interaction
     async def on_submit(self, interaction: discord.Interaction):
         days = (datetime.now(timezone.utc) - interaction.user.created_at).days
         if days < 30:
@@ -468,12 +478,12 @@ class AuthModal(discord.ui.Modal, title="인증 신청"):
         method = data.get("method", "DM")
 
         if not server:
-            await interaction.response.send_message("❌ 처음부터 다시 신청해주세요.", ephemeral=True)
+            await send_response(interaction, "❌ 처음부터 다시 신청해주세요.", ephemeral=True)
             return
 
         level_val = self.level.value.strip()
         if not level_val.isdigit() or not (1 <= int(level_val) <= 300):
-            await interaction.response.send_message(
+            await send_response(interaction,
                 "❌ 레벨이 잘못 적혀있습니다. 1~300 사이의 숫자만 입력해주세요.",
                 ephemeral=True
             )
@@ -486,7 +496,7 @@ class AuthModal(discord.ui.Modal, title="인증 신청"):
 
         admin_channel = bot.get_channel(AUTH_ADMIN_CHANNEL_ID)
         if not admin_channel:
-            await interaction.response.send_message("❌ 관리자 채널을 찾을 수 없습니다.", ephemeral=True)
+            await send_response(interaction, "❌ 관리자 채널을 찾을 수 없습니다.", ephemeral=True)
             return
 
         is_underage = days < 30
@@ -496,7 +506,7 @@ class AuthModal(discord.ui.Modal, title="인증 신청"):
         view = AuthApproveView(request_id=request_id, is_underage=is_underage)
         bot.add_view(view)
 
-        await interaction.response.send_message(
+        await send_response(interaction,
             "✅ 인증 신청이 완료됐어요!\n관리자 확인 후 2시간 이내에 처리됩니다.",
             ephemeral=True
         )
@@ -564,14 +574,11 @@ class AuthApproveView(discord.ui.View):
             "nickname": nick_match.group(1),
         }
 
+    @auth_approval_guard.protect
     async def approve(self, interaction: discord.Interaction):
         global daily_auth_approve, daily_auth_list
-        daily_auth_approve += 1
-        save_daily_stats()
         pending = load_auth_pending()
         data = pending.get(self.request_id)
-        if not data:
-            data = self._parse_message(interaction.message.content)
         if not data:
             await interaction.channel.send("❌ 신청 데이터를 찾을 수 없습니다.")
             return
@@ -592,18 +599,28 @@ class AuthApproveView(discord.ui.View):
             await interaction.channel.send("❌ 닉네임 변경 권한 부족!")
             return
 
-        await update_server_role(member, data["server"])
+        if not await update_server_role(member, data["server"]):
+            await send_response(interaction, "⚠️ 닉네임은 변경됐지만 역할 부여에 실패했습니다. 신청은 대기 상태로 유지됩니다. 봇 권한을 확인해주세요.", ephemeral=True)
+            return
 
         # 클래식 서버는 인증유저 역할 미부여
         if data["server"] not in ("메이플랜드", "메이플플래닛", "메이플어스"):
             auth_role = discord.utils.get(interaction.guild.roles, name=HANDS_AUTH_ROLE)
-            if auth_role:
-                try:
-                    await member.add_roles(auth_role)
-                except discord.Forbidden:
-                    pass
+            if not auth_role:
+                await send_response(interaction, "❌ 인증 역할을 찾을 수 없습니다. 신청은 대기 상태로 유지됩니다.", ephemeral=True)
+                return
+            try:
+                await member.add_roles(auth_role)
+            except discord.Forbidden:
+                await send_response(interaction, "❌ 인증 역할 부여 권한이 부족합니다. 신청은 대기 상태로 유지됩니다.", ephemeral=True)
+                return
 
+        daily_auth_approve += 1
+        daily_auth_list.append({"user_id": member.id, "nick": combined_nick})
+        save_daily_stats()
+        save_daily_auth_list()
         remove_auth_pending(self.request_id)
+        await _disable_view(interaction, self)
 
         try:
             await member.send(
@@ -615,24 +632,20 @@ class AuthApproveView(discord.ui.View):
                 "디스코드 초대링크 : https://discord.gg/2UwBw8dnSv\n"
                 "좋은 하루 보내세요!"
             )
-        except discord.Forbidden:
-            pass
+        except discord.HTTPException as error:
+            log_http_error("auth_approval_dm", error)
 
-        await _disable_view(interaction, self)
-        daily_auth_list.append({"user_id": member.id, "nick": combined_nick})
-        save_daily_auth_list()
         await interaction.channel.send(
             f"✅ {member.mention} 인증 완료!\n닉네임: `{combined_nick}` | 역할 부여 완료"
         )
 
+    @auth_approval_guard.protect
     async def reject(self, interaction: discord.Interaction):
         global daily_auth_reject
         daily_auth_reject += 1
         save_daily_stats()
         pending = load_auth_pending()
         data = pending.get(self.request_id)
-        if not data:
-            data = self._parse_message(interaction.message.content)
 
         member = None
         if data:
@@ -670,11 +683,10 @@ class AuthApproveView(discord.ui.View):
         else:
             await interaction.channel.send("❌ 인증 신청 거절 완료")
 
+    @auth_approval_guard.protect
     async def underage(self, interaction: discord.Interaction):
         pending = load_auth_pending()
         data = pending.get(self.request_id)
-        if not data:
-            data = self._parse_message(interaction.message.content)
 
         member = None
         if data:
@@ -696,11 +708,10 @@ class AuthApproveView(discord.ui.View):
         await _disable_view(interaction, self)
         await interaction.channel.send("⚠️ 30일 미만 계정 안내 DM 발송 완료")
 
+    @auth_approval_guard.protect
     async def no_photo(self, interaction: discord.Interaction):
         pending = load_auth_pending()
         data = pending.get(self.request_id)
-        if not data:
-            data = self._parse_message(interaction.message.content)
 
         member = None
         if data:
@@ -723,10 +734,6 @@ class AuthApproveView(discord.ui.View):
         for child in self.children:
             if hasattr(child, 'custom_id') and child.custom_id == f"auth_no_photo_{self.request_id}":
                 child.disabled = True
-        try:
-            await interaction.response.defer()
-        except Exception:
-            pass
         await interaction.message.edit(view=self)
         await interaction.channel.send("📷 인증사진 미첨부 안내 DM 발송 완료")
 
@@ -739,7 +746,7 @@ class AuthButtonView(discord.ui.View):
     @discord.ui.button(label="🔐 인증 신청", style=discord.ButtonStyle.success, custom_id="auth_request")
     async def auth_request(self, interaction: discord.Interaction, button: discord.ui.Button):
         view = AuthPhotoCheckView()
-        await interaction.response.send_message(
+        await send_response(interaction,
             "📸 인증 사진을 보내셨나요?",
             view=view,
             ephemeral=True
@@ -767,9 +774,9 @@ async def auth_panel(interaction: discord.Interaction):
 @auth_panel.error
 async def auth_panel_error(interaction: discord.Interaction, error):
     if isinstance(error, app_commands.MissingPermissions):
-        await interaction.response.send_message("❌ 관리자 권한이 필요합니다.", ephemeral=True)
+        await send_response(interaction, "❌ 관리자 권한이 필요합니다.", ephemeral=True)
     else:
-        await interaction.response.send_message(f"❌ 오류 발생: {error}", ephemeral=True)
+        await send_response(interaction, f"❌ 오류 발생: {error}", ephemeral=True)
 
 
 # ========== 신고 패널 재등록 (디바운스, 채널별) ==========
@@ -808,10 +815,10 @@ async def _delete_old_report_panel(channel: discord.TextChannel):
 
 async def _report_panel_error_handler(interaction: discord.Interaction, error):
     if isinstance(error, app_commands.MissingPermissions):
-        await interaction.response.send_message("❌ 관리자 권한이 필요합니다.", ephemeral=True)
+        await send_response(interaction, "❌ 관리자 권한이 필요합니다.", ephemeral=True)
     else:
         try:
-            await interaction.response.send_message(f"❌ 오류 발생: {error}", ephemeral=True)
+            await send_response(interaction, f"❌ 오류 발생: {error}", ephemeral=True)
         except Exception:
             pass
 
@@ -1309,12 +1316,15 @@ class NicknameModal(discord.ui.Modal, title="닉네임 변경 신청"):
     )
 
     async def on_error(self, interaction: discord.Interaction, error: Exception):
-        print(f"[모달 에러] {type(error).__name__}: {error}")
-        try:
-            await interaction.response.send_message(f"❌ 오류 발생: {error}", ephemeral=True)
-        except Exception:
-            await interaction.followup.send(f"❌ 오류 발생: {error}", ephemeral=True)
+        if isinstance(error, discord.HTTPException):
+            log_http_error("nickname_modal", error)
+            if error.code in (10062, 10015):
+                return
+        else:
+            print(f"[모달 에러] {type(error).__name__}: {error}")
+        await send_response(interaction, "❌ 처리 중 오류가 발생했습니다. 신청 상태를 확인한 후 관리자에게 문의해주세요.", ephemeral=True)
 
+    @deferred_interaction
     async def on_submit(self, interaction: discord.Interaction):
         user_id = str(interaction.user.id)
         weekly_count = get_weekly_count(user_id)
@@ -1324,14 +1334,14 @@ class NicknameModal(discord.ui.Modal, title="닉네임 변경 신청"):
         server_input = data.get("server")
 
         if not server_input:
-            await interaction.response.send_message("❌ 처음부터 다시 신청해주세요.", ephemeral=True)
+            await send_response(interaction, "❌ 처음부터 다시 신청해주세요.", ephemeral=True)
             return
 
         level_input = self.level.value.strip()
 
         # 레벨 유효성 검사
         if not level_input.isdigit() or not (1 <= int(level_input) <= 300):
-            await interaction.response.send_message(
+            await send_response(interaction,
                 "❌ 레벨이 잘못 적혀있습니다. 1~300 사이의 숫자만 입력해주세요.",
                 ephemeral=True
             )
@@ -1342,7 +1352,7 @@ class NicknameModal(discord.ui.Modal, title="닉네임 변경 신청"):
 
         admin_channel = bot.get_channel(ADMIN_CHANNEL_ID)
         if not admin_channel:
-            await interaction.response.send_message(
+            await send_response(interaction,
                 "❌ 관리자 채널을 찾을 수 없습니다. 관리자에게 문의하세요.", ephemeral=True
             )
             return
@@ -1352,7 +1362,7 @@ class NicknameModal(discord.ui.Modal, title="닉네임 변경 신청"):
             try:
                 await interaction.user.edit(nick=combined_nickname)
             except discord.Forbidden:
-                await interaction.response.send_message(
+                await send_response(interaction,
                     "❌ 봇 권한 부족! 관리자에게 문의하세요.", ephemeral=True
                 )
                 return
@@ -1370,7 +1380,7 @@ class NicknameModal(discord.ui.Modal, title="닉네임 변경 신청"):
             except discord.Forbidden:
                 pass
 
-            await interaction.response.send_message(
+            await send_response(interaction,
                 f"✅ **{previous_nickname}** 에서 **{combined_nickname}** 으로 변경됐습니다!",
                 ephemeral=True
             )
@@ -1394,12 +1404,12 @@ class NicknameModal(discord.ui.Modal, title="닉네임 변경 신청"):
                     view=view
                 )
             except discord.Forbidden:
-                await interaction.response.send_message(
+                await send_response(interaction,
                     "❌ 관리자 채널 전송 실패. 관리자에게 문의하세요.", ephemeral=True
                 )
                 return
 
-            await interaction.response.send_message(
+            await send_response(interaction,
                 "⚠️ 7일 내 변경 횟수를 초과하여 관리자 승인이 필요합니다.\n"
                 "승인 후 1~3시간 이내에 변경됩니다.",
                 ephemeral=True
@@ -1500,7 +1510,7 @@ class NicknameButtonView(discord.ui.View):
     @discord.ui.button(label="📝 닉네임 변경 신청", style=discord.ButtonStyle.primary, custom_id="nickname_request")
     async def request_nickname(self, interaction: discord.Interaction, button: discord.ui.Button):
         view = NickServerSelectView()
-        await interaction.response.send_message(
+        await send_response(interaction,
             "📋 메이플 서버를 선택해주세요:",
             view=view,
             ephemeral=True
@@ -1536,9 +1546,9 @@ async def nickname_panel(interaction: discord.Interaction):
 @nickname_panel.error
 async def nickname_panel_error(interaction: discord.Interaction, error):
     if isinstance(error, app_commands.MissingPermissions):
-        await interaction.response.send_message("❌ 관리자 권한이 필요합니다.", ephemeral=True)
+        await send_response(interaction, "❌ 관리자 권한이 필요합니다.", ephemeral=True)
     else:
-        await interaction.response.send_message(f"❌ 오류 발생: {error}", ephemeral=True)
+        await send_response(interaction, f"❌ 오류 발생: {error}", ephemeral=True)
 
 
 # ========== 신고 민원 ==========
@@ -1642,10 +1652,11 @@ class ReportModal(discord.ui.Modal, title="사기 신고 민원"):
         max_length=100
     )
 
+    @deferred_interaction
     async def on_submit(self, interaction: discord.Interaction):
         data = report_flow_data.get(interaction.user.id)
         if not data:
-            await interaction.response.send_message("❌ 다시 처음부터 신청해주세요.", ephemeral=True)
+            await send_response(interaction, "❌ 다시 처음부터 신청해주세요.", ephemeral=True)
             return
 
         reason = data["reason"]
@@ -1706,7 +1717,7 @@ class ReportModal(discord.ui.Modal, title="사기 신고 민원"):
 
         report_flow_data.pop(interaction.user.id, None)
 
-        await interaction.response.send_message(
+        await send_response(interaction,
             "✅ 신고가 접수됐습니다. 관리자에게 즉시 전달됩니다.",
             ephemeral=True
         )
@@ -1744,16 +1755,17 @@ class ReportAdminView(discord.ui.View):
         self.add_item(role_btn)
         self.add_item(confirm_btn)
 
+    @deferred_interaction
     async def notify(self, interaction: discord.Interaction):
         if not self.target_id:
-            await interaction.response.send_message("❌ 피신고자 ID를 특정할 수 없습니다.", ephemeral=True)
+            await send_response(interaction, "❌ 피신고자 ID를 특정할 수 없습니다.", ephemeral=True)
             return
 
         target_member = interaction.guild.get_member(self.target_id)
         reporter_member = interaction.guild.get_member(self.reporter_id)
 
         if not target_member:
-            await interaction.response.send_message("❌ 피신고자를 찾을 수 없습니다.", ephemeral=True)
+            await send_response(interaction, "❌ 피신고자를 찾을 수 없습니다.", ephemeral=True)
             return
 
         try:
@@ -1763,18 +1775,19 @@ class ReportAdminView(discord.ui.View):
                 f"{reporter_name}님이 **{self.reason}** 사유로 신고하였습니다.\n\n"
                 "신고 내용이 허위거나 문제가 있다고 생각하시면 관리자에게 DM을 보내주세요."
             )
-            await interaction.response.send_message("✅ 피신고자에게 알림 DM 발송 완료", ephemeral=True)
+            await send_response(interaction, "✅ 피신고자에게 알림 DM 발송 완료", ephemeral=True)
         except discord.Forbidden:
-            await interaction.response.send_message("❌ 피신고자 DM 발송 실패 (DM 차단)", ephemeral=True)
+            await send_response(interaction, "❌ 피신고자 DM 발송 실패 (DM 차단)", ephemeral=True)
 
+    @deferred_interaction
     async def remove_role(self, interaction: discord.Interaction):
         if not self.target_id:
-            await interaction.response.send_message("❌ 피신고자 ID를 특정할 수 없습니다.", ephemeral=True)
+            await send_response(interaction, "❌ 피신고자 ID를 특정할 수 없습니다.", ephemeral=True)
             return
 
         target_member = interaction.guild.get_member(self.target_id)
         if not target_member:
-            await interaction.response.send_message("❌ 피신고자를 찾을 수 없습니다.", ephemeral=True)
+            await send_response(interaction, "❌ 피신고자를 찾을 수 없습니다.", ephemeral=True)
             return
 
         removed = []
@@ -1787,16 +1800,17 @@ class ReportAdminView(discord.ui.View):
             except discord.Forbidden:
                 pass
 
-        await interaction.response.send_message(
+        await send_response(interaction,
             f"✅ {target_member.display_name} 역할 제거 완료\n제거된 역할: {', '.join(removed) if removed else '없음'}",
             ephemeral=True
         )
 
+    @deferred_interaction
     async def confirm(self, interaction: discord.Interaction):
         for child in self.children:
             child.disabled = True
         await interaction.message.edit(view=self)
-        await interaction.response.send_message("✅ 신고 처리 완료로 표시됐습니다.", ephemeral=True)
+        await send_response(interaction, "✅ 신고 처리 완료로 표시됐습니다.", ephemeral=True)
 
 
 # ========== 신고 버튼 패널 ==========
@@ -1807,7 +1821,7 @@ class ReportButtonView(discord.ui.View):
     @discord.ui.button(label="🚨 사기 신고 민원", style=discord.ButtonStyle.danger, custom_id="report_request")
     async def report_request(self, interaction: discord.Interaction, button: discord.ui.Button):
         view = ReportReasonSelectView()
-        await interaction.response.send_message(
+        await send_response(interaction,
             "📋 신고 사유를 선택해주세요:",
             view=view,
             ephemeral=True
@@ -2114,7 +2128,7 @@ async def game_role_panel(interaction: discord.Interaction):
 @game_role_panel.error
 async def game_role_panel_error(interaction: discord.Interaction, error):
     if isinstance(error, app_commands.MissingPermissions):
-        await interaction.response.send_message("❌ 관리자 권한이 필요합니다.", ephemeral=True)
+        await send_response(interaction, "❌ 관리자 권한이 필요합니다.", ephemeral=True)
 
 
 # ========== 클래식 닉네임 변경 모달 ==========
@@ -2137,11 +2151,12 @@ class ClassicNickModal(discord.ui.Modal, title="닉네임 변경 신청"):
         self.add_item(discord.ui.Label(text="레벨", component=self.level))
         self.add_item(discord.ui.Label(text="닉네임", component=self.new_nickname))
 
+    @deferred_interaction
     async def on_submit(self, interaction: discord.Interaction):
         server = self.server if self.server is not None else self.server_select.values[0]
         level_val = self.level.value.strip()
         if not level_val.isdigit() or int(level_val) < 1:
-            await interaction.response.send_message("❌ 레벨이 잘못 적혀있습니다.", ephemeral=True)
+            await send_response(interaction, "❌ 레벨이 잘못 적혀있습니다.", ephemeral=True)
             return
 
         nick_val = self.new_nickname.value.strip()
@@ -2149,18 +2164,18 @@ class ClassicNickModal(discord.ui.Modal, title="닉네임 변경 신청"):
 
         member = interaction.guild.get_member(interaction.user.id)
         if not member:
-            await interaction.response.send_message("❌ 유저 정보를 찾을 수 없습니다.", ephemeral=True)
+            await send_response(interaction, "❌ 유저 정보를 찾을 수 없습니다.", ephemeral=True)
             return
 
         old_nick = member.display_name
         try:
             await member.edit(nick=combined_nick)
         except discord.Forbidden:
-            await interaction.response.send_message("❌ 봇 권한 부족! 관리자에게 문의하세요.", ephemeral=True)
+            await send_response(interaction, "❌ 봇 권한 부족! 관리자에게 문의하세요.", ephemeral=True)
             return
 
         await update_server_role(member, server)
-        await interaction.response.send_message(
+        await send_response(interaction,
             f"✅ 닉네임이 변경됐어요!\n`{old_nick}` → `{combined_nick}`", ephemeral=True
         )
 
@@ -2202,6 +2217,8 @@ class ClassicNickView(discord.ui.View):
 @bot.tree.command(name="클래식닉네임패널", description="메이플 클래식 닉네임 변경 패널 생성 (관리자 전용)")
 @app_commands.checks.has_permissions(administrator=True)
 async def classic_nick_panel(interaction: discord.Interaction):
+    if not await acknowledge(interaction, ephemeral=True):
+        return
     embed = discord.Embed(
         title="📝 클래식 닉네임 변경 신청",
         description=(
@@ -2215,13 +2232,13 @@ async def classic_nick_panel(interaction: discord.Interaction):
         color=discord.Color.purple()
     )
     await interaction.channel.send(embed=embed, view=ClassicNickView())
-    await interaction.response.send_message("✅ 클래식 닉네임 변경 패널이 생성됐습니다!", ephemeral=True)
+    await send_response(interaction, "✅ 클래식 닉네임 변경 패널이 생성됐습니다!", ephemeral=True)
 
 
 @classic_nick_panel.error
 async def classic_nick_panel_error(interaction: discord.Interaction, error):
     if isinstance(error, app_commands.MissingPermissions):
-        await interaction.response.send_message("❌ 관리자 권한이 필요합니다.", ephemeral=True)
+        await send_response(interaction, "❌ 관리자 권한이 필요합니다.", ephemeral=True)
 
 
 @bot.tree.command(name="인증대기초기화", description="대기 중인 인증 신청을 전부 삭제합니다 (관리자 전용)")
@@ -2230,17 +2247,17 @@ async def clear_auth_pending(interaction: discord.Interaction):
     pending = load_auth_pending()
     count = len(pending)
     _save_json(AUTH_PENDING_FILE, {})
-    await interaction.response.send_message(
+    await send_response(interaction,
         f"✅ 인증 대기 {count}건을 모두 삭제했습니다.", ephemeral=True
     )
 
 @clear_auth_pending.error
 async def clear_auth_pending_error(interaction: discord.Interaction, error):
     if isinstance(error, app_commands.MissingPermissions):
-        await interaction.response.send_message("❌ 관리자 권한이 필요합니다.", ephemeral=True)
+        await send_response(interaction, "❌ 관리자 권한이 필요합니다.", ephemeral=True)
     else:
         try:
-            await interaction.response.send_message(f"❌ 오류 발생: {error}", ephemeral=True)
+            await send_response(interaction, f"❌ 오류 발생: {error}", ephemeral=True)
         except Exception:
             pass
 
@@ -2276,10 +2293,11 @@ class TradeModal(discord.ui.Modal):
         )
         self.add_item(self.price)
 
+    @deferred_interaction
     async def on_submit(self, interaction: discord.Interaction):
         channel = bot.get_channel(self.channel_id)
         if not channel:
-            await interaction.response.send_message("❌ 거래 채널을 찾을 수 없습니다.", ephemeral=True)
+            await send_response(interaction, "❌ 거래 채널을 찾을 수 없습니다.", ephemeral=True)
             return
 
         embed = discord.Embed(
@@ -2294,7 +2312,7 @@ class TradeModal(discord.ui.Modal):
         )
 
         await channel.send(embed=embed, view=view)
-        await interaction.response.send_message(f"✅ {self.trade_type} 게시글이 등록되었습니다!", ephemeral=True)
+        await send_response(interaction, f"✅ {self.trade_type} 게시글이 등록되었습니다!", ephemeral=True)
 
 
 class TradeView(discord.ui.View):
@@ -2317,11 +2335,12 @@ class TradeView(discord.ui.View):
         complete_btn.callback = self.complete_callback
         self.add_item(complete_btn)
 
+    @deferred_interaction
     async def dm_callback(self, interaction: discord.Interaction):
         author_id = int(interaction.data["custom_id"].split(":")[1])
 
         if interaction.user.id == author_id:
-            await interaction.response.send_message("❌ 본인 게시글에는 DM을 보낼 수 없습니다.", ephemeral=True)
+            await send_response(interaction, "❌ 본인 게시글에는 DM을 보낼 수 없습니다.", ephemeral=True)
             return
 
         author = await bot.fetch_user(author_id)
@@ -2334,7 +2353,7 @@ class TradeView(discord.ui.View):
                 f"문의 내용: {interaction.message.embeds[0].description if interaction.message.embeds else '정보 없음'}"
             )
         except discord.Forbidden:
-            await interaction.response.send_message("❌ 판매자/구매자의 DM이 닫혀있습니다.", ephemeral=True)
+            await send_response(interaction, "❌ 판매자/구매자의 DM이 닫혀있습니다.", ephemeral=True)
             return
 
         try:
@@ -2345,17 +2364,18 @@ class TradeView(discord.ui.View):
         except discord.Forbidden:
             pass
 
-        await interaction.response.send_message("✅ 거래 문의가 전달되었습니다!", ephemeral=True)
+        await send_response(interaction, "✅ 거래 문의가 전달되었습니다!", ephemeral=True)
 
+    @deferred_interaction
     async def complete_callback(self, interaction: discord.Interaction):
         author_id = int(interaction.data["custom_id"].split(":")[1])
 
         if interaction.user.id != author_id:
-            await interaction.response.send_message("❌ 작성자만 거래 완료를 할 수 있습니다.", ephemeral=True)
+            await send_response(interaction, "❌ 작성자만 거래 완료를 할 수 있습니다.", ephemeral=True)
             return
 
         await interaction.message.delete()
-        await interaction.response.send_message("✅ 거래가 완료되었습니다!", ephemeral=True)
+        await send_response(interaction, "✅ 거래가 완료되었습니다!", ephemeral=True)
 
 
 class TradeStartView(discord.ui.View):
@@ -2391,6 +2411,8 @@ class TradeStartView(discord.ui.View):
 @bot.tree.command(name="거래패널", description="메소 거래 패널 생성 (관리자 전용)")
 @app_commands.checks.has_permissions(administrator=True)
 async def trade_panel(interaction: discord.Interaction):
+    if not await acknowledge(interaction, ephemeral=True):
+        return
     embed = discord.Embed(
         title="💰 메소 거래",
         description=(
@@ -2402,13 +2424,13 @@ async def trade_panel(interaction: discord.Interaction):
         color=discord.Color.gold()
     )
     await interaction.channel.send(embed=embed, view=TradeStartView(channel_id=interaction.channel_id))
-    await interaction.response.send_message("✅ 거래 패널이 생성되었습니다!", ephemeral=True)
+    await send_response(interaction, "✅ 거래 패널이 생성되었습니다!", ephemeral=True)
 
 
 @trade_panel.error
 async def trade_panel_error(interaction: discord.Interaction, error):
     if isinstance(error, app_commands.MissingPermissions):
-        await interaction.response.send_message("❌ 관리자 권한이 필요합니다.", ephemeral=True)
+        await send_response(interaction, "❌ 관리자 권한이 필요합니다.", ephemeral=True)
 
 
 @bot.tree.command(name="일일통계", description="현재까지의 일일 통계 확인 (관리자 전용)")
@@ -2452,13 +2474,13 @@ async def daily_stats(interaction: discord.Interaction):
         inline=False
     )
 
-    await interaction.response.send_message(embed=embed, ephemeral=True)
+    await send_response(interaction, embed=embed, ephemeral=True)
 
 
 @daily_stats.error
 async def daily_stats_error(interaction: discord.Interaction, error):
     if isinstance(error, app_commands.MissingPermissions):
-        await interaction.response.send_message("❌ 관리자 권한이 필요합니다.", ephemeral=True)
+        await send_response(interaction, "❌ 관리자 권한이 필요합니다.", ephemeral=True)
 
 
 @bot.event
