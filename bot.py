@@ -1717,7 +1717,7 @@ class ReportModal(discord.ui.Modal, title="사기 신고 민원"):
                 "신고는 관리자에게 즉시 전달 되었습니다.\n"
                 "신속하게 처리 도와드리겠습니다. 추가 문의가 있다면 관리자에게 DM을 보내주세요.\n\n"
                 "추가로 사기를 당하셨다면 아래 주소를 참고해서 경찰에 신고해주세요.\n"
-                "https://maplesayo.com/공지사항/?mod=document&uid=6"
+                "https://www.maplediscord.com/notice/pOu8iRvM0F5svWaYdFwt"
             )
         except discord.Forbidden:
             pass
