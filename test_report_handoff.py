@@ -13,6 +13,13 @@ class HandoffTests(unittest.IsolatedAsyncioTestCase):
               '_save_json': Mock(), 'send_response': AsyncMock()}
         return ReportHandoff(ns, primary=primary)
 
+    async def test_completed_migration_does_not_read_or_write_chat_on_start(self):
+        for primary in (True, False):
+            handoff = self.handoff(primary)
+            # No bot/chat dependency is supplied: start must not access Discord.
+            await handoff.start()
+            handoff.ns['_save_json'].assert_not_called()
+
     async def test_rejects_other_bot_and_other_channel(self):
         handoff = self.handoff()
         for author, channel in ((123, CONTROL_ID), (MAIN_ID, 123)):

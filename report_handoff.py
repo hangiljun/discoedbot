@@ -37,26 +37,9 @@ class ReportHandoff:
         return True
 
     async def start(self):
-        control = self.ns['bot'].get_channel(CONTROL_ID)
-        if not control:
-            print('[REPORT_HANDOFF] control channel unavailable', flush=True)
-            return
-        if self.primary:
-            panels = self.ns['report_panel_info']
-            remaining = {k: v for k, v in panels.items() if k not in self.state}
-            if not remaining:
-                return
-            payload = {'channels': remaining, 'reports': self.ns['load_reports']()}
-            await control.send(f'<@{STANDBY_ID}> {OFFER}',
-                file=discord.File(io.BytesIO(json.dumps(payload, ensure_ascii=False).encode()), filename='report-handoff.json'),
-                allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False))
-            print(f'[REPORT_HANDOFF] offered channels={len(remaining)} records={len(payload["reports"])}', flush=True)
-        else:
-            # Recover an offer delivered during deployment without requiring resending.
-            async for message in control.history(limit=20):
-                if message.author.id == MAIN_ID and OFFER in message.content:
-                    await self.handle(message)
-                    break
+        # Transfer is complete. Runtime records live on the persistent volume;
+        # do not export records or replay chat messages on reconnect/restart.
+        return
 
     async def handle(self, message):
         expected = STANDBY_ID if self.primary else MAIN_ID
