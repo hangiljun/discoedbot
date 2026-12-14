@@ -66,10 +66,13 @@ class ReportHandoff:
         if marker not in message.content:
             return False
         async with self.lock:
-            attachment = next((a for a in message.attachments if a.filename == 'report-handoff.json'), None)
-            if attachment is None or attachment.size > 8_000_000:
-                return True
-            payload = json.loads(await attachment.read())
+            if self.primary:
+                payload = json.loads(message.content.split('\n', 1)[1])
+            else:
+                attachment = next((a for a in message.attachments if a.filename == 'report-handoff.json'), None)
+                if attachment is None or attachment.size > 8_000_000:
+                    return True
+                payload = json.loads(await attachment.read())
             if self.primary:
                 await self.finish(payload)
             else:
@@ -119,9 +122,11 @@ class ReportHandoff:
                 print(f'[REPORT_HANDOFF_READY] channel={cid} message={current.id}', flush=True)
             except discord.HTTPException as error:
                 ns['log_http_error']('report_handoff_provision', error)
-        await control.send(f'<@{MAIN_ID}> {ACK}',
-            file=discord.File(io.BytesIO(json.dumps({'channels': ready}).encode()), filename='report-handoff.json'),
-            allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False))
+        items = list(ready.items())
+        for offset in range(0, len(items), 4):
+            chunk = dict(items[offset:offset + 4])
+            await control.send(f'<@{MAIN_ID}> {ACK}\n' + json.dumps({'channels': chunk}),
+                allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False))
         print(f'[REPORT_HANDOFF] ready channels={len(ready)} records={len(reports)}', flush=True)
 
     async def finish(self, payload):
