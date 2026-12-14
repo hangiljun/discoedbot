@@ -148,6 +148,7 @@ class ApprovalIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     "remove_pending": lambda key: self.pending.pop(key, None),
                     "record_change": Mock(), "update_server_role": AsyncMock(return_value=True),
                     "bot": SimpleNamespace(event=lambda f: f, process_commands=AsyncMock()),
+                    "report_handoff": SimpleNamespace(handle=AsyncMock(return_value=False), state={}),
                     "report_panel_info": {"1": {}}, "_report_repost_tasks": {}}
         exec(compile(ast.Module(body=nodes, type_ignores=[]), "bot.py", "exec"), self.env)
         self.view = self.env["ApproveView"]("a")

@@ -1,3 +1,4 @@
+from report_handoff import ReportHandoff
 import discord
 from discord.ext import commands
 from discord import app_commands
@@ -824,6 +825,8 @@ async def _report_panel_error_handler(interaction: discord.Interaction, error):
 
 
 async def _repost_panel(channel_id: int):
+    if str(channel_id) in report_handoff.state:
+        return
     await asyncio.sleep(1)  # 1초 대기 (메시지 폭탄 시 마지막 메시지 후 1번만 실행)
     try:
         channel = bot.get_channel(channel_id)
@@ -864,6 +867,8 @@ async def _repost_panel(channel_id: int):
 # ========== 봇 DM 자동 응답 ==========
 @bot.event
 async def on_message(message: discord.Message):
+    if await report_handoff.handle(message):
+        return
     if message.author.bot:
         return
     if isinstance(message.channel, discord.DMChannel):
@@ -900,7 +905,7 @@ async def on_message(message: discord.Message):
 
     # 신고 패널 채널(여러 개 가능)에 메시지 오면 패널 맨 아래로 재등록 (디바운스: 마지막 메시지 후 1초)
     # 봇 자신의 메시지는 재등록을 트리거하지 않음 (무한 루프 방지)
-    if not message.author.bot and str(message.channel.id) in report_panel_info:
+    if not message.author.bot and str(message.channel.id) in report_panel_info and str(message.channel.id) not in report_handoff.state:
         cid = message.channel.id
         print(f"[REPOST] 메시지 감지 → 재등록 예약 (channel={cid})")
         existing = _report_repost_tasks.get(cid)
@@ -1654,6 +1659,8 @@ class ReportModal(discord.ui.Modal, title="사기 신고 민원"):
 
     @deferred_interaction
     async def on_submit(self, interaction: discord.Interaction):
+        if await report_handoff.redirect(interaction):
+            return
         data = report_flow_data.get(interaction.user.id)
         if not data:
             await send_response(interaction, "❌ 다시 처음부터 신청해주세요.", ephemeral=True)
@@ -1820,6 +1827,8 @@ class ReportButtonView(discord.ui.View):
 
     @discord.ui.button(label="🚨 사기 신고 민원", style=discord.ButtonStyle.danger, custom_id="report_request")
     async def report_request(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if await report_handoff.redirect(interaction):
+            return
         view = ReportReasonSelectView()
         await send_response(interaction,
             "📋 신고 사유를 선택해주세요:",
@@ -1831,6 +1840,8 @@ class ReportButtonView(discord.ui.View):
 @bot.tree.command(name="신고패널", description="사기 신고 민원 패널 생성 (관리자 전용)")
 @app_commands.checks.has_permissions(administrator=True)
 async def report_panel(interaction: discord.Interaction):
+    if await report_handoff.redirect(interaction):
+        return
     await interaction.response.defer(ephemeral=True)
     await _delete_old_report_panel(interaction.channel)
     panel_msg = await interaction.channel.send(embed=_make_report_embed("default"), view=ReportButtonView())
@@ -1847,6 +1858,8 @@ async def report_panel_error(interaction: discord.Interaction, error):
 @bot.tree.command(name="메이플월드신고패널", description="메이플월드 사기 신고 민원 패널 생성 (관리자 전용)")
 @app_commands.checks.has_permissions(administrator=True)
 async def maplew_report_panel(interaction: discord.Interaction):
+    if await report_handoff.redirect(interaction):
+        return
     await interaction.response.defer(ephemeral=True)
     await _delete_old_report_panel(interaction.channel)
     panel_msg = await interaction.channel.send(embed=_make_report_embed("maplew"), view=ReportButtonView())
@@ -2483,8 +2496,11 @@ async def daily_stats_error(interaction: discord.Interaction, error):
         await send_response(interaction, "❌ 관리자 권한이 필요합니다.", ephemeral=True)
 
 
+report_handoff = ReportHandoff(globals(), primary=True)
+
 @bot.event
 async def on_ready():
+    asyncio.create_task(report_handoff.start())
     if not bot._commands_synced:
         try:
             await bot.tree.sync()
