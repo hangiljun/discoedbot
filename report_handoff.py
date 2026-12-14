@@ -1,4 +1,4 @@
-"""One-time, authenticated bot-to-bot report transfer; never deletes messages."""
+"""Authenticated report transfer and authorized primary-panel retirement."""
 import asyncio
 import io
 import json
@@ -32,7 +32,7 @@ class ReportHandoff:
         if not info:
             return False
         view = discord.ui.View()
-        view.add_item(discord.ui.Button(label='🚨 예비 봇 신고 패널로 이동', url=info['url']))
+        view.add_item(discord.ui.Button(label='🚨 예비 봇 신고 패널로 이동', url=f'https://discord.com/channels/{GUILD_ID}/{interaction.channel_id}'))
         await self.ns['send_response'](interaction, '사기신고 접수는 업무수행 봇으로 이전했습니다.', view=view, ephemeral=True)
         return True
 
