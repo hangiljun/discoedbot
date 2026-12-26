@@ -1100,6 +1100,30 @@ async def reminder_task():
         save_join_tracker(tracker)
 
 
+# ========== 거래 주의 이미지 자동 게시 (2시간마다) ==========
+TRADE_SAFETY_CHANNEL_ID = 1118494847179960340
+TRADE_SAFETY_IMAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "trade-safety-warning.png")
+
+
+async def trade_safety_task():
+    await bot.wait_until_ready()
+    while not bot.is_closed():
+        try:
+            channel = bot.get_channel(TRADE_SAFETY_CHANNEL_ID)
+            if channel is None:
+                channel = await bot.fetch_channel(TRADE_SAFETY_CHANNEL_ID)
+            image = discord.File(TRADE_SAFETY_IMAGE, filename="trade-safety-warning.png")
+            try:
+                await channel.send(file=image, allowed_mentions=discord.AllowedMentions.none())
+            finally:
+                image.close()
+        except discord.HTTPException as error:
+            log_http_error("trade_safety_image", error)
+        except OSError as error:
+            print(f"[TRADE_SAFETY] 이미지 읽기 실패: {error}", flush=True)
+        await asyncio.sleep(2 * 60 * 60)
+
+
 # ========== 제휴 홍보 자동 게시 (6시간마다) ==========
 AFFILIATE_CHANNEL_IDS = [
     1118494847179960340,  # 챌린저스
@@ -2542,6 +2566,7 @@ async def on_ready():
         asyncio.create_task(daily_summary_task())
         asyncio.create_task(reminder_task())
         asyncio.create_task(affiliate_promo_task())
+        asyncio.create_task(trade_safety_task())
         asyncio.create_task(maple_news_task())
     print(f"✅ {bot.user} 온라인! | 대기 중인 승인: {len(pending)}건 | 인증 대기: {len(auth_pending)}건 | 신고 복구: {len(reports)}건")
 
