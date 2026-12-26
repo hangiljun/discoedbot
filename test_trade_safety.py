@@ -55,9 +55,28 @@ class TradeSafetyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sleep.await_args_list[0].args, (7200,))
         self.assertEqual(sleep.await_args_list[1].args, (7200,))
         bot.fetch_channel.assert_awaited_with(1118494847179960340)
-        log.assert_called_once_with("trade_safety_image", error)
+        log.assert_called_once_with("trade_safety_image:1118494847179960340", error)
         self.assertIsNot(channel.send.await_args_list[0].kwargs["file"],
                          channel.send.await_args_list[1].kwargs["file"])
+
+    def test_world_groups_follow_six_and_twelve_hour_schedules(self):
+        scope = self.load_scope()
+        schedules = scope["TRADE_SAFETY_SCHEDULES"]
+        self.assertEqual(len(schedules), 10)
+        kst = timezone(timedelta(hours=9))
+        for channel_id in (1082016291617001502, 1082016795310956675,
+                           1082016810901196890, 1082017109690830969,
+                           1082017206755410062, 1082134678162649118):
+            self.assertEqual(schedules[channel_id], (0, 6, 12, 18))
+        for channel_id in (1082017648860221540, 1083767692323979334, 1082017256583737405):
+            self.assertEqual(schedules[channel_id], (0, 12))
+        for hours in ((0, 6, 12, 18), (0, 12)):
+            for hour in range(24):
+                now = datetime(2026, 12, 26, hour, 30, tzinfo=kst)
+                actual = scope["next_trade_safety_send"](now, hours)
+                candidates = [datetime(2026, 12, 26, h, tzinfo=kst) for h in hours]
+                candidates.append(datetime(2026, 12, 27, tzinfo=kst))
+                self.assertEqual(actual, min(t for t in candidates if t > now))
 
 
 if __name__ == "__main__":

@@ -1105,35 +1105,47 @@ TRADE_SAFETY_CHANNEL_ID = 1118494847179960340
 TRADE_SAFETY_IMAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "trade-safety-warning.png")
 TRADE_SAFETY_HOURS = (0, 5, 10, 12, 14, 16, 18, 20, 22)
 TRADE_SAFETY_TIMEZONE = timezone(timedelta(hours=9))
+TRADE_SAFETY_SCHEDULES = {
+    TRADE_SAFETY_CHANNEL_ID: TRADE_SAFETY_HOURS,  # 챌린저스
+    1082016291617001502: (0, 6, 12, 18),  # 루나
+    1082016795310956675: (0, 6, 12, 18),  # 스카니아
+    1082016810901196890: (0, 6, 12, 18),  # 엘리시움
+    1082017109690830969: (0, 6, 12, 18),  # 크로아
+    1082017206755410062: (0, 6, 12, 18),  # 베라
+    1082134678162649118: (0, 6, 12, 18),  # 오로라
+    1082017648860221540: (0, 12),  # 에오스
+    1083767692323979334: (0, 12),  # 헬리오스
+    1082017256583737405: (0, 12),  # 기타서버
+}
 
 
-def next_trade_safety_send(now):
+def next_trade_safety_send(now, hours=TRADE_SAFETY_HOURS):
     now = now.astimezone(TRADE_SAFETY_TIMEZONE)
-    for hour in TRADE_SAFETY_HOURS:
+    for hour in hours:
         candidate = now.replace(hour=hour, minute=0, second=0, microsecond=0)
         if candidate > now:
             return candidate
     return (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
-async def trade_safety_task():
+async def trade_safety_task(channel_id=TRADE_SAFETY_CHANNEL_ID, hours=TRADE_SAFETY_HOURS):
     await bot.wait_until_ready()
     while not bot.is_closed():
         now = datetime.now(TRADE_SAFETY_TIMEZONE)
-        await asyncio.sleep((next_trade_safety_send(now) - now).total_seconds())
+        await asyncio.sleep((next_trade_safety_send(now, hours) - now).total_seconds())
         if bot.is_closed():
             break
         try:
-            channel = bot.get_channel(TRADE_SAFETY_CHANNEL_ID)
+            channel = bot.get_channel(channel_id)
             if channel is None:
-                channel = await bot.fetch_channel(TRADE_SAFETY_CHANNEL_ID)
+                channel = await bot.fetch_channel(channel_id)
             image = discord.File(TRADE_SAFETY_IMAGE, filename="trade-safety-warning.png")
             try:
                 await channel.send(file=image, allowed_mentions=discord.AllowedMentions.none())
             finally:
                 image.close()
         except discord.HTTPException as error:
-            log_http_error("trade_safety_image", error)
+            log_http_error(f"trade_safety_image:{channel_id}", error)
         except OSError as error:
             print(f"[TRADE_SAFETY] 이미지 읽기 실패: {error}", flush=True)
 
@@ -2580,7 +2592,8 @@ async def on_ready():
         asyncio.create_task(daily_summary_task())
         asyncio.create_task(reminder_task())
         asyncio.create_task(affiliate_promo_task())
-        asyncio.create_task(trade_safety_task())
+        for channel_id, hours in TRADE_SAFETY_SCHEDULES.items():
+            asyncio.create_task(trade_safety_task(channel_id, hours))
         asyncio.create_task(maple_news_task())
     print(f"✅ {bot.user} 온라인! | 대기 중인 승인: {len(pending)}건 | 인증 대기: {len(auth_pending)}건 | 신고 복구: {len(reports)}건")
 
