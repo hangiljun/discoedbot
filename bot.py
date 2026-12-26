@@ -1100,14 +1100,29 @@ async def reminder_task():
         save_join_tracker(tracker)
 
 
-# ========== 거래 주의 이미지 자동 게시 (2시간마다) ==========
+# ========== 거래 주의 이미지 자동 게시 (한국시간 지정 시각) ==========
 TRADE_SAFETY_CHANNEL_ID = 1118494847179960340
 TRADE_SAFETY_IMAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "trade-safety-warning.png")
+TRADE_SAFETY_HOURS = (0, 5, 10, 12, 14, 16, 18, 20, 22)
+TRADE_SAFETY_TIMEZONE = timezone(timedelta(hours=9))
+
+
+def next_trade_safety_send(now):
+    now = now.astimezone(TRADE_SAFETY_TIMEZONE)
+    for hour in TRADE_SAFETY_HOURS:
+        candidate = now.replace(hour=hour, minute=0, second=0, microsecond=0)
+        if candidate > now:
+            return candidate
+    return (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 async def trade_safety_task():
     await bot.wait_until_ready()
     while not bot.is_closed():
+        now = datetime.now(TRADE_SAFETY_TIMEZONE)
+        await asyncio.sleep((next_trade_safety_send(now) - now).total_seconds())
+        if bot.is_closed():
+            break
         try:
             channel = bot.get_channel(TRADE_SAFETY_CHANNEL_ID)
             if channel is None:
@@ -1121,7 +1136,6 @@ async def trade_safety_task():
             log_http_error("trade_safety_image", error)
         except OSError as error:
             print(f"[TRADE_SAFETY] 이미지 읽기 실패: {error}", flush=True)
-        await asyncio.sleep(2 * 60 * 60)
 
 
 # ========== 제휴 홍보 자동 게시 (6시간마다) ==========
